@@ -30,8 +30,8 @@ public partial class HealthMonitor
                 Utils.Logger.Info($"<Tcp:>ProcessTcpClient: Message: NULL");
                 return;
             }
-            Console.WriteLine("<Tcp:>" + DateTime.UtcNow.ToString("MM-dd HH:mm:ss") + $"Msg.TcpServerHost:{message.TcpServerHost}, Msg.ID:{message.ID}, Param:{(String.IsNullOrEmpty(message.ParamStr)?"NULL": message.ParamStr)}");  // user can quickly check from Console the messages
-            Utils.Logger.Info($"<Tcp:>ProcessTcpClient: Msg.TcpServerHost:\"{message.TcpServerHost}\", Msg.ID:\"{ message.ID}\", ParamStr: \"{(String.IsNullOrEmpty(message.ParamStr)?"NULL": message.ParamStr)}\", ResponseFormat: \"{message.ResponseFormat}\"");
+            Console.WriteLine("<Tcp:>" + DateTime.UtcNow.ToString("MM-dd HH:mm:ss") + $"TcpServerHost:{message.TcpServerHost}, TcpServerPort:{message.TcpServerPort}, ID:{message.ID}, Param:{(String.IsNullOrEmpty(message.ParamStr)?"NULL": message.ParamStr)}, ResponseFormat:{message.ResponseFormat}");  // user can quickly check from Console the messages
+            Utils.Logger.Info($"<Tcp:>ProcessTcpClient: TcpServerHost:\"{message.TcpServerHost}\", TcpServerPort:\"{message.TcpServerPort}\", ID:\"{ message.ID}\", ParamStr: \"{(String.IsNullOrEmpty(message.ParamStr)?"NULL": message.ParamStr)}\", ResponseFormat: \"{message.ResponseFormat}\"");
         }
         catch (Exception e) // Background thread can crash application. A background thread does not keep the managed execution environment running.
         {
@@ -61,11 +61,17 @@ public partial class HealthMonitor
         }
 
         // rarely random servers spam HealthMonitor with messages (Message ID:"16817152") not intended for it, so we filter by TcpServerHost.
-        // We always put ServerIp.HealthMonitorPublicIp as the TcpServerHost for messages intended for HealthMonitor.
-        if (message.TcpServerHost != ServerIp.HealthMonitorPublicIp)
+        // SqCore apps always put ServerIp.HealthMonitorPublicIp as the TcpServerHost for messages intended for HealthMonitor.
+        // SqLab.VirtualBroker leaves as empty string.
+        if (message.TcpServerHost != ServerIp.HealthMonitorPublicIp && message.TcpServerHost != "")
         {
-            Console.WriteLine("<Tcp:>" + DateTime.UtcNow.ToString("MM-dd HH:mm:ss") + $" Msg.TcpServerHost:{message.TcpServerHost}, Msg.ID:{message.ID}, Msg.Param:{(String.IsNullOrEmpty(message.ParamStr)?"NULL": message.ParamStr)}");  // user can quickly check from Console the messages
-            Utils.Logger.Info($"<Tcp:>ProcessTcpClient: Msg.TcpServerHost:\"{message.TcpServerHost}\", Msg.ID:\"{message.ID}\", Msg.Param:\"{(String.IsNullOrEmpty(message.ParamStr)?"NULL": message.ParamStr)}\", Message: NULL");
+            Console.WriteLine("<Tcp:>" + DateTime.UtcNow.ToString("MM-dd HH:mm:ss") + $" TcpServerHost:{message.TcpServerHost}, ID:{message.ID}, Param:{(String.IsNullOrEmpty(message.ParamStr)?"NULL": message.ParamStr)}");  // user can quickly check from Console the messages
+            Utils.Logger.Info($"<Tcp:>ProcessTcpClient: TcpServerHost:\"{message.TcpServerHost}\", ID:\"{message.ID}\", Param:\"{(String.IsNullOrEmpty(message.ParamStr)?"NULL": message.ParamStr)}\", message.TcpServerHost not recognized");
+            return;
+        }
+        if (message.ResponseFormat > TcpMessageResponseFormat.JSON) // to avoid this spam: <Tcp:>ProcessTcpClient: TcpServerHost:"", ID:"1342177540", ParamStr: "NULL", ResponseFormat: "65536" 
+        {
+            Utils.Logger.Info($"<Tcp:>ProcessTcpClient: ResponseFormat '{message.ResponseFormat}' not supported");
             return;
         }
 
