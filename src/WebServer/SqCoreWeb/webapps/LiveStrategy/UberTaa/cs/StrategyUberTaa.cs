@@ -185,7 +185,8 @@ public class StrategyUberTaaController : ControllerBase
         for (int jCols = 0; jCols < currPosValue.Length - 2; jCols++)
         {
             currPosInt[jCols] = gSheetResToFinCalc.CurrPosAssets[jCols];
-            currPosValue[jCols] = quotesData[jCols][quotesData[0].Count - 1].AdjClosePrice * currPosInt[jCols];
+            // currPosValue[jCols] = quotesData[jCols][quotesData[0].Count - 1].AdjClosePrice * currPosInt[jCols];
+            currPosValue[jCols] = quotesData[jCols][quotesData[jCols].Count - 1].AdjClosePrice * currPosInt[jCols]; // SPCX became a GCh ticker on 2026-12-09 with only 126 trading day history.
         }
         currPosInt[^2] = gSheetResToFinCalc.CurrPosAssets[^1];
         currPosInt[^1] = gSheetResToFinCalc.CurrPosDateCash[1];
@@ -204,7 +205,8 @@ public class StrategyUberTaaController : ControllerBase
         double[] nextPosInt = new double[nextPosValue.Length];
         for (int jCols = 0; jCols < nextPosInt.Length - 2; jCols++)
         {
-            nextPosInt[jCols] = nextPosValue[jCols] / quotesData[jCols][quotesData[0].Count - 1].AdjClosePrice;
+            // nextPosInt[jCols] = nextPosValue[jCols] / quotesData[jCols][quotesData[0].Count - 1].AdjClosePrice;
+            nextPosInt[jCols] = nextPosValue[jCols] / quotesData[jCols][quotesData[jCols].Count - 1].AdjClosePrice; // SPCX became a GCh ticker on 2026-12-09 with only 126 trading day history.
         }
         nextPosInt[^2] = nextPosValue[nextPosInt.Length - 2] / cashEquivalentQuotesData[quotesData[0].Count - 1].AdjClosePrice;
         nextPosInt[^1] = nextPosValue[nextPosInt.Length - 1];
@@ -966,8 +968,11 @@ public class StrategyUberTaaController : ControllerBase
 
     public static Tuple<double[], double[,]> TaaWeights(IList<List<DailyData>> p_taaWeightsData, int[] p_pctChannelLookbackDays, int p_histVolLookbackDays, int p_thresholdLower, bool p_winnerRun)
     {
-        IList<List<DailyData>> dshd = p_taaWeightsData;
         int nAssets = p_taaWeightsData.Count;
+        int nChannels = p_pctChannelLookbackDays.Length;
+
+        if (nAssets == 0 || nChannels == 0)
+        return Tuple.Create(Array.Empty<double>(), new double[0, nAssets]);
 
         double[] assetScores = new double[nAssets];
         double[] assetScoresMod = new double[nAssets];
@@ -981,72 +986,100 @@ public class StrategyUberTaaController : ControllerBase
         double thresholdLower = p_thresholdLower / 100.0;
         double thresholdUpper = 1 - thresholdLower;
 
-        int nDays = p_taaWeightsData[0].Count - startNumDay;
+        int nDays = Math.Max(0, p_taaWeightsData[0].Count - startNumDay); // Use the first asset (SPY) as the reference trading calendar.
         double[,] dailyAssetWeights = new double[nDays, nAssets];
         double[,] dailyAssetScores = new double[nDays, nAssets];
         double[,] dailyAssetScoresMod = new double[nDays, nAssets];
         double[,] dailyAssetHv = new double[nDays, nAssets];
+
+        Dictionary<DateTime, int>[] assetDateIndices = p_taaWeightsData.Select(asset => asset.Select((data, index) => new { Date = data.Date.Date, Index = index }).ToDictionary(x => x.Date, x => x.Index)).ToArray(); // Build date-to-index dictionaries for assets with different historical data lengths.
+
         for (int iDay = 0; iDay < nDays; iDay++)
         {
-            for (int iAsset = 0; iAsset < nAssets; iAsset++)
-            {
-                double assetPrice = p_taaWeightsData[iAsset][startNumDay + iDay].AdjClosePrice;
-                for (int iChannel = 0; iChannel < p_pctChannelLookbackDays.Length; iChannel++)
-                {
-                    // A long position would be initiated if the price exceeds the 75th percentile of prices over the last “n” days.The position would be closed if the price falls below the 25th percentile of prices over the last “n” days.
-                    IEnumerable<double> usedQuotes = p_taaWeightsData[iAsset].GetRange(startNumDay + iDay - (p_pctChannelLookbackDays[iChannel] - 1), p_pctChannelLookbackDays[iChannel]).Select(r => r.AdjClosePrice);
-                    assetPctChannelsLower[iAsset, iChannel] = Statistics.Quantile(usedQuotes, thresholdLower);
-                    assetPctChannelsUpper[iAsset, iChannel] = Statistics.Quantile(usedQuotes, thresholdUpper);
-                    if (assetPrice < assetPctChannelsLower[iAsset, iChannel])
-                        assetPctChannelsSignal[iAsset, iChannel] = -1;
-                    else if (assetPrice > assetPctChannelsUpper[iAsset, iChannel])
-                        assetPctChannelsSignal[iAsset, iChannel] = 1;
-                    else if (iDay == 0)
-                        assetPctChannelsSignal[iAsset, iChannel] = 1;
-                }
-            }
-
-            // Calculate assetWeights
+            DateTime currentDate = p_taaWeightsData[0][startNumDay + iDay].Date.Date;
             double totalWeight = 0.0;
 
             for (int iAsset = 0; iAsset < nAssets; iAsset++)
             {
-                sbyte compositeSignal = 0;    // For every stocks, sum up the four signals every day. This sum will be -4, -2, 0, +2 or +4.
-                for (int iChannel = 0; iChannel < p_pctChannelLookbackDays.Length; iChannel++)
-                {
-                    compositeSignal += assetPctChannelsSignal[iAsset, iChannel];
-                }
-                assetScores[iAsset] = compositeSignal / 4.0;    // Divide it by 4 to get a signal between -1 and +1 (this will be the “score”).
-                assetScoresMod[iAsset] = compositeSignal / 8.0 + 0.5;    // Divide it by 4 to get a signal between -1 and +1 (this will be the “score”).
+                // Reset daily values but preserve channel signals.
+                assetScores[iAsset] = 0.0;
+                assetScoresMod[iAsset] = 0.0;
+                assetHV[iAsset] = 0.0;
+                assetWeights[iAsset] = 0.0;
+                assetWeights2[iAsset] = 0.0;
 
+                // Skip the asset if no quote exists for the current date.
+                if (!assetDateIndices[iAsset].TryGetValue(currentDate, out int assetDayIndex))
+                    continue;
+
+                double assetPrice = p_taaWeightsData[iAsset][assetDayIndex].AdjClosePrice;
+
+                int validChannelCount = 0;
+                sbyte compositeSignal = 0; // For every stocks, sum up the available signals every day.
+
+                for (int iChannel = 0; iChannel < nChannels; iChannel++)
+                {
+                    int lookbackDays = p_pctChannelLookbackDays[iChannel];
+
+                    // Skip channels without sufficient historical data. SPCX became a GCh ticker on 2026-12-09 with only 126 trading day history.
+                    if (assetDayIndex + 1 < lookbackDays)
+                        continue;
+
+                    IEnumerable<double> usedQuotes = p_taaWeightsData[iAsset].GetRange(assetDayIndex - lookbackDays + 1, lookbackDays).Select(r => r.AdjClosePrice);
+
+                    // A long position would be initiated if the price exceeds the 75th percentile of prices over the last “n” days.The position would be closed if the price falls below the 25th percentile of prices over the last “n” days.
+                    assetPctChannelsLower[iAsset, iChannel] = Statistics.Quantile(usedQuotes, thresholdLower);
+                    assetPctChannelsUpper[iAsset, iChannel] = Statistics.Quantile(usedQuotes, thresholdUpper);
+
+                    // Update the channel signal.
+                    if (assetPrice < assetPctChannelsLower[iAsset, iChannel])
+                        assetPctChannelsSignal[iAsset, iChannel] = -1;
+                    else if (assetPrice > assetPctChannelsUpper[iAsset, iChannel])
+                        assetPctChannelsSignal[iAsset, iChannel] = 1;
+                    else if (assetPctChannelsSignal[iAsset, iChannel] == 0) // Initialize the channel when it becomes available for the first time.
+                        assetPctChannelsSignal[iAsset, iChannel] = 1;
+
+                    // Only available channels contribute to the score.
+                    compositeSignal += assetPctChannelsSignal[iAsset, iChannel];
+                    validChannelCount++;
+                }
+                // No allocation if none of the channels is available.
+                if (validChannelCount == 0)
+                    continue;
+                // Normalize scores by the number of available channels.
+                assetScores[iAsset] = (double)compositeSignal / validChannelCount; // Original Varadi TAA.
+                assetScoresMod[iAsset] = (assetScores[iAsset] + 1.0) / 2.0; // "Let the winners run" type strategies.
+
+                if (assetDayIndex < p_histVolLookbackDays) // Historical volatility requires N + 1 closing prices to calculate N daily percentage changes.
+                    continue;
                 double[] hvPctChg = new double[p_histVolLookbackDays];
                 for (int iHv = 0; iHv < p_histVolLookbackDays; iHv++)
                 {
-                    hvPctChg[p_histVolLookbackDays - iHv - 1] = p_taaWeightsData[iAsset][startNumDay + iDay - iHv].AdjClosePrice / p_taaWeightsData[iAsset][startNumDay + iDay - iHv - 1].AdjClosePrice - 1;
+                    hvPctChg[p_histVolLookbackDays - iHv - 1] = p_taaWeightsData[iAsset][assetDayIndex - iHv].AdjClosePrice / p_taaWeightsData[iAsset][assetDayIndex - iHv - 1].AdjClosePrice - 1;
                 }
-                // Balazs: uses "corrected sample standard deviation"; corrected: dividing by 19, not 20; He doesn't annualize. He uses daily StDev
-                assetHV[iAsset] = ArrayStatistics.StandardDeviation(hvPctChg);  // Calculate the 20-day historical volatility of daily percentage changes for every stock.
-                assetWeights[iAsset] = assetScores[iAsset] / assetHV[iAsset];   // “Score/Vol” quotients will define the weights of the stocks. They can be 0 or negative as well.
-                                                                                // there is an interesting observation here. Actually, it is a good behavour.
-                                                                                // If assetScores[i]=0, assetWeights[i] becomes 0, so we don't use its weight when p_isCashAllocatedForNonActives => TLT will not fill its Cash-place; NO TLT will be invested (if this is the only stock with 0 score), the portfolio will be 100% in other stocks. We are more Brave.
-                                                                                // However, if assetScores[i]<0 (negative), assetWeights[i] becoumes a proper negative number. It will be used in TotalWeight calculation => TLT will fill its's space. (if this is the only stock with negative score), TLT will be invested in its place; consequently the portfolio will NOT be 100% in other stocks. We are more defensive.
-                totalWeight += Math.Abs(assetWeights[iAsset]);      // Sum up the absolute values of the “Score/Vol” quotients. TotalWeight contains even the non-active assets so have have some cash.
-                assetWeights2[iAsset] = (assetWeights[iAsset] >= 0) ? assetWeights[iAsset] : 0.0;
+                assetHV[iAsset] = ArrayStatistics.StandardDeviation(hvPctChg); // Calculate daily historical volatility using corrected sample standard deviation.
+                // Avoid division by zero or invalid volatility values.
+                if (assetHV[iAsset] <= 0.0 || double.IsNaN(assetHV[iAsset]) || double.IsInfinity(assetHV[iAsset]))
+                    continue;
+                assetWeights[iAsset] = assetScores[iAsset] / assetHV[iAsset]; // “Score/Vol” quotients will define the weights of the stocks. They can be 0 or negative as well. There is an interesting observation here. Actually, it is a good behavour.
+                                                                              // If assetScores[i]=0, assetWeights[i] becomes 0, so we don't use its weight when p_isCashAllocatedForNonActives => TLT will not fill its Cash-place; NO TLT will be invested (if this is the only stock with 0 score), the portfolio will be 100% in other stocks. We are more Brave.
+                                                                              // However, if assetScores[i]<0 (negative), assetWeights[i] becoumes a proper negative number. It will be used in TotalWeight calculation => TLT will fill its's space. (if this is the only stock with negative score), TLT will be invested in its place; consequently the portfolio will NOT be 100% in other stocks. We are more defensive.
+                totalWeight += Math.Abs(assetWeights[iAsset]); // Sum up the absolute values of the “Score/Vol” quotients. TotalWeight contains even the non-active assets so have have some cash.
+                assetWeights2[iAsset] = Math.Max(0.0, assetWeights[iAsset]);
             }
             for (int iAsset = 0; iAsset < nAssets; iAsset++)
             {
-                dailyAssetWeights[iDay, iAsset] = assetWeights2[iAsset] / totalWeight;
+                dailyAssetWeights[iDay, iAsset] = totalWeight > 0.0 ? assetWeights2[iAsset] / totalWeight : 0.0;
                 dailyAssetScores[iDay, iAsset] = assetScores[iAsset];
                 dailyAssetHv[iDay, iAsset] = assetHV[iAsset];
                 dailyAssetScoresMod[iDay, iAsset] = assetScoresMod[iAsset];
             }
         }
 
-        IEnumerable<DateTime> taaWeightDateVec = p_taaWeightsData[0].GetRange(p_taaWeightsData[0].Count - nDays, nDays).Select(r => r.Date);
-        DateTime[] taaWeightDateArray = taaWeightDateVec.ToArray();
+        DateTime[] taaWeightDateArray = p_taaWeightsData[0].GetRange(p_taaWeightsData[0].Count - nDays, nDays).Select(r => r.Date).ToArray();
         DateTime startMatlabDate = DateTime.ParseExact("1900/01/01", "yyyy/MM/dd", CultureInfo.InvariantCulture);
 
-        double[] taaWeightMatlabDateVec = new double[taaWeightDateVec.Count()];
+        double[] taaWeightMatlabDateVec = new double[nDays];
         for (int i = 0; i < taaWeightMatlabDateVec.Length; i++)
         {
             taaWeightMatlabDateVec[i] = (taaWeightDateArray[i] - startMatlabDate).TotalDays + 693962;
@@ -1458,6 +1491,12 @@ public class StrategyUberTaaController : ControllerBase
             symbol = symbol.Replace(" ", "-").Replace(".", "-");
             HashSet<DateTime> yfDates = yfValues.Select(r => ((DateTime)r.Date).Date).Where(r => r < today).ToHashSet();
             List<DateTime> missingDates = expectedDates.Where(r => !yfDates.Contains(r)).OrderBy(r => r).ToList();
+            // Ignore missing dates before the first available Yahoo quote. Reason: SPCX became a GCh on 2026-12-09 with only 126 tday history.
+            if (yfDates.Count > 0)
+            {
+                DateTime firstYfDate = yfDates.Min();
+                missingDates.RemoveAll(r => r < firstYfDate);
+            }
             if (missingDates.Count == 0)
                 continue;
 
